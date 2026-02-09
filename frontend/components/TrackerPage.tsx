@@ -48,6 +48,8 @@ export function TrackerPage({ user, onRequireAuth }: TrackerPageProps) {
     const [isAddModalOpen, setIsAddModalOpen] = useState(false)
     const [positions, setPositions] = useState<Position[]>([])
     const [refreshTrigger, setRefreshTrigger] = useState(0)
+    const [editingPosition, setEditingPosition] = useState<Position | null>(null)
+    const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null)
 
     // Month Navigation
     const nextMonth = () => setCurrentMonth(addMonths(currentMonth, 1))
@@ -72,6 +74,7 @@ export function TrackerPage({ user, onRequireAuth }: TrackerPageProps) {
     // Fetch positions for the current month
     useEffect(() => {
         const fetchPositions = async () => {
+            if (!supabase) return
             const { data, error } = await supabase
                 .from('positions')
                 .select('*, position_legs(*)')
@@ -90,6 +93,7 @@ export function TrackerPage({ user, onRequireAuth }: TrackerPageProps) {
     }
 
     const resolvePosition = async (positionId: string, outcome: string) => {
+        if (!supabase) return
         const { error } = await supabase
             .from('positions')
             .update({ status: outcome })
@@ -97,6 +101,37 @@ export function TrackerPage({ user, onRequireAuth }: TrackerPageProps) {
 
         if (error) console.error("Error resolving position:", error)
         else setRefreshTrigger(prev => prev + 1)
+    }
+
+    const deletePosition = async (positionId: string) => {
+        if (!supabase) return
+        // Delete position legs first (foreign key constraint)
+        const { error: legsError } = await supabase
+            .from('position_legs')
+            .delete()
+            .eq('position_id', positionId)
+
+        if (legsError) {
+            console.error("Error deleting position legs:", legsError)
+            return
+        }
+
+        // Then delete the position
+        const { error } = await supabase
+            .from('positions')
+            .delete()
+            .eq('id', positionId)
+
+        if (error) console.error("Error deleting position:", error)
+        else {
+            setRefreshTrigger(prev => prev + 1)
+            setDeleteConfirmId(null)
+        }
+    }
+
+    const handleEditPosition = (position: Position) => {
+        setEditingPosition(position)
+        setIsAddModalOpen(true)
     }
 
     const calculateProfit = (pos: Position) => {
@@ -303,10 +338,50 @@ export function TrackerPage({ user, onRequireAuth }: TrackerPageProps) {
                                                             </span>
                                                         )}
                                                     </div>
-                                                    <Badge className={cn(
-                                                        "capitalize",
-                                                        pos.status === 'pending' ? "bg-zinc-800 text-white/40" : "bg-green-600 text-white"
-                                                    )}>{pos.status.replace('_', ' ')}</Badge>
+                                                    <div className="flex items-center gap-2">
+                                                        <Badge className={cn(
+                                                            "capitalize",
+                                                            pos.status === 'pending' ? "bg-zinc-800 text-white/40" : "bg-green-600 text-white"
+                                                        )}>{pos.status.replace('_', ' ')}</Badge>
+
+                                                        {/* Settings Dropdown */}
+                                                        <div className="relative group/menu">
+                                                            <button
+                                                                className="p-1.5 rounded-lg hover:bg-white/10 transition-colors"
+                                                                onClick={(e) => {
+                                                                    e.stopPropagation()
+                                                                    const dropdown = e.currentTarget.nextElementSibling
+                                                                    dropdown?.classList.toggle('hidden')
+                                                                }}
+                                                            >
+                                                                <svg className="h-4 w-4 text-white/40 hover:text-white" fill="currentColor" viewBox="0 0 16 16">
+                                                                    <circle cx="8" cy="2" r="1.5" />
+                                                                    <circle cx="8" cy="8" r="1.5" />
+                                                                    <circle cx="8" cy="14" r="1.5" />
+                                                                </svg>
+                                                            </button>
+                                                            <div className="hidden absolute right-0 top-8 z-10 bg-zinc-900 border border-white/10 rounded-xl shadow-2xl min-w-[140px] overflow-hidden">
+                                                                <button
+                                                                    onClick={() => handleEditPosition(pos)}
+                                                                    className="w-full px-4 py-2.5 text-left text-sm text-white hover:bg-white/10 transition-colors flex items-center gap-2"
+                                                                >
+                                                                    <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" />
+                                                                    </svg>
+                                                                    Edit
+                                                                </button>
+                                                                <button
+                                                                    onClick={() => setDeleteConfirmId(pos.id)}
+                                                                    className="w-full px-4 py-2.5 text-left text-sm text-red-400 hover:bg-red-500/10 transition-colors flex items-center gap-2"
+                                                                >
+                                                                    <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                                                                    </svg>
+                                                                    Delete
+                                                                </button>
+                                                            </div>
+                                                        </div>
+                                                    </div>
                                                 </div>
 
                                                 <div className="grid grid-cols-2 gap-4 pb-4 border-b border-white/5">
@@ -364,10 +439,49 @@ export function TrackerPage({ user, onRequireAuth }: TrackerPageProps) {
 
             <AddPositionModal
                 isOpen={isAddModalOpen}
-                onClose={() => setIsAddModalOpen(false)}
+                onClose={() => {
+                    setIsAddModalOpen(false)
+                    setEditingPosition(null)
+                }}
                 onSuccess={() => setRefreshTrigger(prev => prev + 1)}
                 selectedDate={selectedDate}
+                editPosition={editingPosition}
             />
+
+            {/* Delete Confirmation Dialog */}
+            {deleteConfirmId && (
+                <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
+                    <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={() => setDeleteConfirmId(null)} />
+                    <div className="relative bg-zinc-950 border border-red-500/20 rounded-2xl p-6 max-w-md w-full shadow-2xl">
+                        <div className="flex items-center gap-3 mb-4">
+                            <div className="h-10 w-10 rounded-xl bg-red-600/10 flex items-center justify-center">
+                                <AlertCircle className="h-6 w-6 text-red-500" />
+                            </div>
+                            <div>
+                                <h3 className="text-lg font-bold text-white">Delete Position</h3>
+                                <p className="text-sm text-white/40">This action cannot be undone</p>
+                            </div>
+                        </div>
+                        <p className="text-sm text-white/60 mb-6">
+                            Are you sure you want to delete this position? All associated data will be permanently removed.
+                        </p>
+                        <div className="flex gap-3">
+                            <button
+                                onClick={() => setDeleteConfirmId(null)}
+                                className="flex-1 px-4 py-2.5 bg-white/5 hover:bg-white/10 text-white rounded-xl font-medium transition-colors"
+                            >
+                                Cancel
+                            </button>
+                            <button
+                                onClick={() => deletePosition(deleteConfirmId)}
+                                className="flex-1 px-4 py-2.5 bg-red-600 hover:bg-red-500 text-white rounded-xl font-bold transition-colors"
+                            >
+                                Delete
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
         </div>
     )
 }

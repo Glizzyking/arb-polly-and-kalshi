@@ -21,6 +21,11 @@ export default function LoginPage({ onLoginSuccess }: LoginPageProps) {
         setError(null)
 
         try {
+            if (!supabase) {
+                setError("Authentication service not available")
+                setLoading(false)
+                return
+            }
             if (isSignUp) {
                 const { error } = await supabase.auth.signUp({
                     email,

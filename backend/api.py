@@ -649,7 +649,10 @@ def refresh_pev_cache_sync():
                             
                             # Inject Polymarket data into the market object if available
                             if poly_prices and poly_prices.get("outcomes"):
-                                fm['poly_ask'] = poly_prices["outcomes"].get("Down" if asset == 'BTC' else "No", 0) * 100
+                                outcome_key = "Down" if asset == 'BTC' else "No"
+                                outcome_data = poly_prices["outcomes"].get(outcome_key, {})
+                                price = outcome_data.get('ask', 0) if isinstance(outcome_data, dict) else outcome_data
+                                fm['poly_ask'] = float(price) * 100
                             
                             markets_with_poly.append(fm)
                         live_markets[asset] = markets_with_poly
@@ -692,9 +695,16 @@ def refresh_pev_cache_sync():
                                         leg_res = requests.get(leg_url, timeout=5)
                                         if leg_res.status_code == 200:
                                             lm = leg_res.json().get('market', {})
-                                            strike_label = "WIN" if "win" in lm.get('title', '').lower() else "MATCH"
-                                            if any(k in lm.get('title', '').lower() for k in ["point", "three"]):
+                                            # Try to parse strike from title (e.g. "Donovan Mitchell: 25+")
+                                            prop_title = lm.get('title', '')
+                                            strike_label = "WIN" if "win" in prop_title.lower() else "MATCH"
+                                            if any(k in prop_title.lower() for k in ["point", "three"]):
                                                 strike_label = "PROP"
+                                            
+                                            floor_strike = 0.5
+                                            strike_match = re.search(r":\s*(\d+(?:\.\d+)?)\+", prop_title)
+                                            if strike_match:
+                                                floor_strike = float(strike_match.group(1))
                                             
                                             # Construct slugged URL for sports
                                             # Pattern: /markets/{series_ticker}/{series_title_slug}/{event_ticker}
@@ -710,7 +720,7 @@ def refresh_pev_cache_sync():
                                                 'parent_event_title': lm.get('title'),
                                                 'yes_ask': lm.get('yes_ask'),
                                                 'yes_bid': lm.get('yes_bid'),
-                                                'floor_strike': 0.5,
+                                                'floor_strike': floor_strike,
                                                 'strike_label': strike_label,
                                                 'expiration_time': lm.get('expiration_time'),
                                                 'url': sports_url

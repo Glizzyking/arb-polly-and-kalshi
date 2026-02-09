@@ -10,14 +10,17 @@ import { AlertCircle, TrendingUp, ExternalLink } from "lucide-react"
 import { TabNavigation } from "@/components/TabNavigation"
 import { AddTokenModal, CustomToken } from "@/components/AddTokenModal"
 import { Header } from "@/components/Header"
-import { PositiveEVPage } from "@/components/PositiveEVPage"
-import { CalculatorsPage } from "@/components/CalculatorsPage"
-import { TrackerPage } from "@/components/TrackerPage"
+import { PositiveEVPage } from "../components/PositiveEVPage"
+import { SpreadsPage } from "../components/SpreadsPage"
+import { CalculatorsPage } from "../components/CalculatorsPage"
+import { TrackerPage } from "../components/TrackerPage"
 import { SettingsModal } from "@/components/SettingsModal"
 import { AuthModal } from "@/components/AuthModal"
 import LoginPage from "@/components/LoginPage"
 import { supabase } from "@/lib/supabase"
 import { cn } from "@/lib/utils"
+import { ShieldCheck, Info } from "lucide-react"
+import { AddPositionModal } from "../components/AddPositionModal"
 
 interface MarketData {
   timestamp: string
@@ -26,8 +29,8 @@ interface MarketData {
     price_to_beat: number
     current_price: number
     prices: {
-      Up: number
-      Down: number
+      Up: number | { bid: number; ask: number; mid: number; bid_count?: number; ask_count?: number }
+      Down: number | { bid: number; ask: number; mid: number; bid_count?: number; ask_count?: number }
     }
     slug: string
     url: string
@@ -53,8 +56,14 @@ interface MarketData {
     total_cost: number
     is_arbitrage: boolean
     margin: number
+    gap: number
+    available_contracts: number
+    kelly: {
+      fraction: number
+      recommended_bet: number
+    }
   }>
-  opportunities: Array<any>
+  opportunities: Array<Opportunity>
   errors: string[]
 }
 
@@ -68,6 +77,12 @@ interface Opportunity {
   total_cost: number
   polymarket_url: string
   kalshi_url: string
+  gap: number
+  available_contracts: number
+  kelly: {
+    fraction: number
+    recommended_bet: number
+  }
 }
 
 // Preset assets with their display names
@@ -88,11 +103,17 @@ function Dashboard() {
   const [customTokens, setCustomTokens] = useState<CustomToken[]>([])
   const [isModalOpen, setIsModalOpen] = useState(false)
   const [topTab, setTopTab] = useState("home")
+
+  // Track Mode State
+  const [isTrackModalOpen, setIsTrackModalOpen] = useState(false)
+  const [prefillData, setPrefillData] = useState<any>(null)
+  const [selectedOppId, setSelectedOppId] = useState<string | null>(null)
+
   const searchParams = useSearchParams()
 
   useEffect(() => {
     const tab = searchParams.get("tab")
-    if (tab && ["home", "positive-ev", "calculators", "tracker"].includes(tab)) {
+    if (tab && ["home", "positive-ev", "spreads", "calculators", "tracker"].includes(tab)) {
       setTopTab(tab)
     }
   }, [searchParams])
@@ -132,10 +153,26 @@ function Dashboard() {
     localStorage.setItem(CUSTOM_TOKENS_KEY, JSON.stringify(customTokens))
   }, [customTokens])
 
-  // Auth Session Check
+  // Auth Session Check - skip if Supabase is disabled, with timeout to prevent hangs
   useEffect(() => {
+    if (!supabase) {
+      setAuthLoading(false)
+      return
+    }
+
+    // Add timeout to prevent infinite hang if Supabase is unreachable
+    const timeoutId = setTimeout(() => {
+      console.warn('Supabase auth check timed out, proceeding without auth')
+      setAuthLoading(false)
+    }, 3000)
+
     supabase.auth.getSession().then(({ data: { session } }) => {
+      clearTimeout(timeoutId)
       setUser(session?.user ?? null)
+      setAuthLoading(false)
+    }).catch((err) => {
+      clearTimeout(timeoutId)
+      console.error('Supabase auth error:', err)
       setAuthLoading(false)
     })
 
@@ -143,7 +180,10 @@ function Dashboard() {
       setUser(session?.user ?? null)
     })
 
-    return () => subscription.unsubscribe()
+    return () => {
+      clearTimeout(timeoutId)
+      subscription.unsubscribe()
+    }
   }, [])
 
   const fetchData = async (signal: AbortSignal, assetToFetch: string, tokensToCheck: CustomToken[]) => {
@@ -154,7 +194,7 @@ function Dashboard() {
       let res
       if (customToken) {
         // Use POST endpoint for custom tokens
-        res = await fetch("http://localhost:8000/arbitrage/custom", {
+        res = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/arbitrage/custom`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -166,7 +206,7 @@ function Dashboard() {
         })
       } else {
         // Use GET endpoint for preset assets
-        res = await fetch(`http://localhost:8000/arbitrage?asset=${assetToFetch}`, { signal })
+        res = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/arbitrage?asset=${assetToFetch}`, { signal })
       }
 
       // Check if request was aborted or asset changed during fetch
@@ -203,7 +243,7 @@ function Dashboard() {
         if (wsConnected) return // Skip if WS is working
 
         try {
-          const res = await fetch(`http://localhost:8000/arbitrage?asset=${activeAssetRef.current}`)
+          const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'}/arbitrage?asset=${activeAssetRef.current}`)
           const json = await res.json()
           if (json.asset === activeAssetRef.current) {
             setData(json)
@@ -213,11 +253,11 @@ function Dashboard() {
         } catch (err) {
           console.error("Fallback fetch error:", err)
         }
-      }, 1000)
+      }, 5000) // Reduced polling to 5s
     }
 
     const connectWS = () => {
-      socket = new WebSocket("ws://localhost:8000/ws/arbitrage")
+      socket = new WebSocket(`${(process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000').replace('http', 'ws')}/ws/arbitrage`)
 
       socket.onopen = () => {
         console.log("WebSocket connected, subscribing to:", activeAsset)
@@ -273,6 +313,11 @@ function Dashboard() {
     if (opp.kalshi_url) window.open(opp.kalshi_url, '_blank')
   }
 
+  const handleTrack = (data: any) => {
+    setPrefillData(data)
+    setIsTrackModalOpen(true)
+  }
+
   const handleAddCustomToken = (token: CustomToken) => {
     setCustomTokens(prev => [...prev, token])
     setActiveAsset(token.symbol)
@@ -308,6 +353,7 @@ function Dashboard() {
       <main className="flex-1 p-4 md:p-8">
         {topTab === "home" && data ? (
           <div className="space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-700">
+
             {bestOpp && (
               <Card className="bg-gradient-to-br from-blue-600/20 via-blue-900/10 to-transparent border-blue-500/20 shadow-2xl overflow-hidden relative group">
                 <div className="absolute top-0 right-0 p-8 opacity-10 group-hover:scale-110 transition-transform duration-700">
@@ -324,7 +370,7 @@ function Dashboard() {
                   <div className="flex flex-col md:flex-row justify-between items-center gap-8 py-4">
                     <div className="text-center md:text-left">
                       <div className="text-xs text-white/40 uppercase tracking-widest font-bold mb-1">Net Margin</div>
-                      <div className="text-5xl font-black text-white tracking-tighter">${bestOpp.margin.toFixed(3)}</div>
+                      <div className="text-5xl font-black text-white tracking-tighter">${bestOpp.margin.toFixed(2)}</div>
                       <div className="text-xs text-blue-400/80 font-semibold mt-1">per contract unit</div>
                     </div>
 
@@ -341,16 +387,25 @@ function Dashboard() {
                       <div className="space-y-3">
                         <div className="flex justify-between text-sm">
                           <span className="text-white/80">Polymarket {bestOpp.poly_leg}</span>
-                          <span className="font-mono text-white font-bold">${bestOpp.poly_cost.toFixed(3)}</span>
+                          <span className="font-mono text-white font-bold">${bestOpp.poly_cost.toFixed(2)}</span>
                         </div>
                         <div className="flex justify-between text-sm">
                           <span className="text-white/80">Kalshi {bestOpp.kalshi_leg} (${bestOpp.kalshi_strike.toLocaleString()})</span>
-                          <span className="font-mono text-white font-bold">${bestOpp.kalshi_cost.toFixed(3)}</span>
+                          <span className="font-mono text-white font-bold">${bestOpp.kalshi_cost.toFixed(2)}</span>
                         </div>
                         <div className="pt-3 border-t border-white/5 flex justify-between">
                           <span className="text-sm font-bold text-white/40">Aggregated Entry</span>
-                          <span className="text-lg font-black text-white">${bestOpp.total_cost.toFixed(3)}</span>
+                          <span className="text-lg font-black text-white">${bestOpp.total_cost.toFixed(2)}</span>
                         </div>
+                        {bestOpp.kelly?.recommended_bet > 0 && (
+                          <div className="mt-3 p-3 bg-emerald-500/10 rounded-xl border border-emerald-500/20 flex items-center justify-between">
+                            <div className="flex items-center gap-2">
+                              <ShieldCheck className="h-4 w-4 text-emerald-400" />
+                              <span className="text-xs font-bold text-emerald-400 uppercase tracking-wider">Kelly Recommendation</span>
+                            </div>
+                            <span className="font-mono text-white font-black">${bestOpp.kelly.recommended_bet.toLocaleString(undefined, { maximumFractionDigits: 0 })}</span>
+                          </div>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -395,56 +450,6 @@ function Dashboard() {
               </div>
             )}
 
-            {/* Best Opportunity Hero Card */}
-            {bestOpp && (
-              <Card className="bg-gradient-to-br from-blue-600/20 via-blue-900/10 to-transparent border-blue-500/20 shadow-2xl overflow-hidden relative group">
-                <div className="absolute top-0 right-0 p-8 opacity-10 group-hover:scale-110 transition-transform duration-700">
-                  <TrendingUp className="h-24 w-24 text-blue-400" />
-                </div>
-                <CardHeader className="pb-2">
-                  <div className="flex items-center gap-2 text-blue-400">
-                    <TrendingUp className="h-5 w-5" />
-                    <CardTitle className="text-white">Optimal Arb Strategy</CardTitle>
-                  </div>
-                  <CardDescription className="text-white/40 font-medium">Risk-zero execution with maximized yield</CardDescription>
-                </CardHeader>
-                <CardContent>
-                  <div className="flex flex-col md:flex-row justify-between items-center gap-8 py-4">
-                    <div className="text-center md:text-left">
-                      <div className="text-xs text-white/40 uppercase tracking-widest font-bold mb-1">Net Margin</div>
-                      <div className="text-5xl font-black text-white tracking-tighter">${bestOpp.margin.toFixed(3)}</div>
-                      <div className="text-xs text-blue-400/80 font-semibold mt-1">per contract unit</div>
-                    </div>
-
-                    <div className="flex-1 bg-white/5 backdrop-blur-sm p-6 rounded-2xl border border-white/10 w-full">
-                      <div className="flex justify-between items-center mb-4">
-                        <span className="text-sm font-semibold text-white/60">Execution Plan</span>
-                        <button
-                          className="bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold px-4 py-2 rounded-lg transition-all duration-200 active:scale-95 shadow-lg shadow-blue-600/20"
-                          onClick={() => handleBuyBoth(bestOpp)}
-                        >
-                          Execute Both Markets ↗
-                        </button>
-                      </div>
-                      <div className="space-y-3">
-                        <div className="flex justify-between text-sm">
-                          <span className="text-white/80">Polymarket {bestOpp.poly_leg}</span>
-                          <span className="font-mono text-white font-bold">${bestOpp.poly_cost.toFixed(3)}</span>
-                        </div>
-                        <div className="flex justify-between text-sm">
-                          <span className="text-white/80">Kalshi {bestOpp.kalshi_leg} (${bestOpp.kalshi_strike.toLocaleString()})</span>
-                          <span className="font-mono text-white font-bold">${bestOpp.kalshi_cost.toFixed(3)}</span>
-                        </div>
-                        <div className="pt-3 border-t border-white/5 flex justify-between">
-                          <span className="text-sm font-bold text-white/40">Aggregated Entry</span>
-                          <span className="text-lg font-black text-white">${bestOpp.total_cost.toFixed(3)}</span>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </CardContent>
-              </Card>
-            )}
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               {/* Polymarket Card */}
@@ -479,17 +484,17 @@ function Dashboard() {
                         <div className="space-y-1.5">
                           <div className="flex justify-between items-center text-xs font-bold text-white/60">
                             <span className="uppercase">UP CONTRACT</span>
-                            <span className="font-mono text-white">${data.polymarket?.prices.Up?.toFixed(3) || 'N/A'}</span>
+                            <span className="font-mono text-white">${(typeof data.polymarket?.prices.Up === 'object' ? data.polymarket?.prices.Up?.ask : data.polymarket?.prices.Up)?.toFixed(2) || 'N/A'}</span>
                           </div>
-                          <Progress value={(data.polymarket?.prices.Up ?? 0) * 100} className="h-2.5 bg-white/5" indicatorClassName="bg-blue-500 rounded-full" />
+                          <Progress value={((typeof data.polymarket?.prices.Up === 'object' ? data.polymarket?.prices.Up?.ask : data.polymarket?.prices.Up) ?? 0) * 100} className="h-2.5 bg-white/5" indicatorClassName="bg-blue-500 rounded-full" />
                         </div>
 
                         <div className="space-y-1.5">
                           <div className="flex justify-between items-center text-xs font-bold text-white/60">
                             <span className="uppercase">DOWN CONTRACT</span>
-                            <span className="font-mono text-white">${data.polymarket?.prices.Down?.toFixed(3) || 'N/A'}</span>
+                            <span className="font-mono text-white">${(typeof data.polymarket?.prices.Down === 'object' ? data.polymarket?.prices.Down?.ask : data.polymarket?.prices.Down)?.toFixed(2) || 'N/A'}</span>
                           </div>
-                          <Progress value={(data.polymarket?.prices.Down ?? 0) * 100} className="h-2.5 bg-white/5" indicatorClassName="bg-zinc-700 rounded-full" />
+                          <Progress value={((typeof data.polymarket?.prices.Down === 'object' ? data.polymarket?.prices.Down?.ask : data.polymarket?.prices.Down) ?? 0) * 100} className="h-2.5 bg-white/5" indicatorClassName="bg-zinc-700 rounded-full" />
                         </div>
                       </div>
                     </div>
@@ -576,15 +581,30 @@ function Dashboard() {
                     </TableHeader>
                     <TableBody>
                       {data.checks.map((check, i) => {
+                        const oppId = `${check.kalshi_strike}-${check.type}-${check.poly_leg}`
+                        const isSelected = selectedOppId === oppId
                         const isProfitable = check.total_cost < 1.00
                         const percentCost = Math.min(check.total_cost * 100, 100)
+                        const gapSize = check.gap || 0
 
                         return (
-                          <TableRow key={i} className={cn("border-white/5 hover:bg-white/5 transition-colors", isProfitable ? "bg-blue-500/5 animate-pulse" : "")}>
+                          <TableRow
+                            key={i}
+                            onClick={() => setSelectedOppId(oppId)}
+                            className={cn(
+                              "border-white/5 hover:bg-white/5 transition-colors cursor-pointer",
+                              isProfitable ? "bg-emerald-500/5" : "",
+                              isSelected && "bg-blue-500/10 ring-1 ring-inset ring-blue-500/30"
+                            )}>
                             <TableCell>
-                              <Badge variant="outline" className={cn("text-[10px] border-white/10 text-white/60 px-2 py-0.5 whitespace-nowrap", isProfitable && "bg-blue-500/20 text-blue-400 border-blue-500/40")}>
-                                {check.type.replace("Poly", "P").replace("Kalshi", "K")}
-                              </Badge>
+                              <div className="flex flex-col gap-1">
+                                <Badge variant="outline" className={cn("text-[10px] border-white/10 text-white/60 px-2 py-0.5 whitespace-nowrap w-fit", isProfitable && "bg-emerald-500/20 text-emerald-400 border-emerald-500/40")}>
+                                  {check.type.replace("Poly", "P").replace("Kalshi", "K")}
+                                </Badge>
+                                <span className="text-[9px] font-bold text-white/20 uppercase tracking-widest whitespace-nowrap">
+                                  Gap: ${gapSize.toLocaleString()}
+                                </span>
+                              </div>
                             </TableCell>
                             <TableCell className="font-mono text-xs text-white/80 font-bold">
                               ${check.kalshi_strike.toLocaleString()}
@@ -598,7 +618,7 @@ function Dashboard() {
                             <TableCell>
                               <div className="space-y-1.5">
                                 <div className="flex justify-between text-[10px] font-black text-white/30 tracking-tight">
-                                  <span>${check.poly_cost.toFixed(3)} + ${check.kalshi_cost.toFixed(3)}</span>
+                                  <span>${check.poly_cost.toFixed(2)} + ${check.kalshi_cost.toFixed(2)}</span>
                                   <span className={isProfitable ? "text-blue-400" : ""}>{Math.round(check.total_cost * 100)}%</span>
                                 </div>
                                 <Progress
@@ -609,14 +629,22 @@ function Dashboard() {
                               </div>
                             </TableCell>
                             <TableCell className={cn("text-right font-mono font-black text-sm", isProfitable ? "text-white" : "text-white/40")}>
-                              ${check.total_cost.toFixed(3)}
+                              ${check.total_cost.toFixed(2)}
                             </TableCell>
                             <TableCell className="text-right">
                               {isProfitable ? (
-                                <div className="flex flex-col items-end">
-                                  <Badge className="bg-blue-600 hover:bg-blue-500 text-white font-black shadow-lg shadow-blue-600/30 border-none">
-                                    +${check.margin.toFixed(3)}
+                                <div className="flex flex-col items-end gap-1">
+                                  <Badge className="bg-emerald-600 hover:bg-emerald-500 text-white font-black shadow-lg shadow-emerald-600/30 border-none px-3">
+                                    +${check.margin.toFixed(2)}
                                   </Badge>
+                                  <div className="flex flex-col items-end opacity-60">
+                                    <span className="text-[9px] font-bold text-white/60 uppercase">Kelly Size</span>
+                                    <span className="text-[10px] font-mono text-emerald-400 font-bold">${check.kelly?.recommended_bet?.toFixed(0) || 0}</span>
+                                  </div>
+                                  <div className="flex flex-col items-end mt-1 pt-1 border-t border-white/5 w-full">
+                                    <span className="text-[9px] font-bold text-white/40 uppercase">Liq. Depth</span>
+                                    <span className="text-[10px] font-mono text-white/60">{check.available_contracts || 0} units</span>
+                                  </div>
                                 </div>
                               ) : (
                                 <span className="text-white/10 text-xs font-black">—</span>
@@ -632,7 +660,9 @@ function Dashboard() {
             </Card>
           </div>
         ) : topTab === "positive-ev" ? (
-          <PositiveEVPage />
+          <PositiveEVPage onTrack={handleTrack} />
+        ) : topTab === "spreads" ? (
+          <SpreadsPage onTrack={handleTrack} />
         ) : topTab === "calculators" ? (
           <CalculatorsPage />
         ) : (
@@ -656,9 +686,24 @@ function Dashboard() {
         onClose={() => setIsAuthModalOpen(false)}
         onAuthSuccess={() => { }}
       />
+
+      {/* Quick Track Modal */}
+      <AddPositionModal
+        isOpen={isTrackModalOpen}
+        onClose={() => {
+          setIsTrackModalOpen(false)
+          setPrefillData(null)
+        }}
+        onSuccess={() => {
+          // You might want to show a toast or refresh tracker if on that page
+        }}
+        selectedDate={new Date()}
+        prefillData={prefillData}
+      />
     </div>
   )
 }
+
 export default function DashboardPage() {
   return (
     <Suspense fallback={<div className="flex h-screen items-center justify-center text-white">Loading...</div>}>

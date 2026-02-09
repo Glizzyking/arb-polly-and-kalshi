@@ -91,14 +91,15 @@ class MarketURLGenerator:
     
     def generate_event_ticker(self, crypto: CryptoConfig, target_time: datetime) -> str:
         """
-        Generate Kalshi date-only event ticker for discovery.
-        Format: {SERIES}-{YY}{MON}{DD}
-        Example: KXBTCD-26JAN09
+        Generate Kalshi date+hour event ticker for discovery.
+        Format: {SERIES}-{YY}{MON}{DD}{HH}
+        Example: KXBTCD-26JAN0921
         """
         year_short = target_time.strftime("%y")
         month = self.month_abbr[target_time.month].upper()
         day = f"{target_time.day:02d}"
-        return f"{crypto.kalshi_series}-{year_short}{month}{day}"
+        hour = f"{target_time.hour:02d}"
+        return f"{crypto.kalshi_series}-{year_short}{month}{day}{hour}"
 
     def generate_kalshi_ticker(self, crypto: CryptoConfig, target_time: datetime) -> str:
         """
@@ -110,18 +111,38 @@ class MarketURLGenerator:
         hour = f"{target_time.hour:02d}"
         return f"{crypto.kalshi_series}-{year_short}{month}{day}{hour}"
     
-    def generate_kalshi_url(self, crypto: CryptoConfig, real_ticker: str) -> str:
+    def slugify(self, text: str) -> str:
         """
-        Generate Kalshi market URL using the REAL ticker from discovery.
+        Convert a title to a URL-friendly slug.
+        Example: "Professional Basketball Game" -> "professional-basketball-game"
         """
-        slug_map = {
-            "BTC": "bitcoin-price-abovebelow",
-            "ETH": "ethereum-price-abovebelow",
-            "XRP": "xrp-price-abovebelow",
-            "SOL": "solana-price-abovebelow",
-        }
-        slug = slug_map.get(crypto.symbol, f"{crypto.name.lower()}-price-abovebelow")
-        return f"https://kalshi.com/markets/{crypto.kalshi_market_base}/{slug}/{real_ticker.lower()}"
+        if not text:
+            return ""
+        import re
+        # Lowercase, replace non-alphanumeric with dashes, strip dashes
+        text = text.lower()
+        text = re.sub(r'[^a-z0-9]+', '-', text)
+        return text.strip('-')
+
+    def generate_kalshi_url(self, crypto: CryptoConfig, real_ticker: str, series_slug: str = None) -> str:
+        """
+        Generate Kalshi market URL using the series slug and tickers.
+        Format: https://kalshi.com/markets/{series_ticker}/{series_slug}/{ticker}
+        """
+        # For crypto, the base is often the series ticker
+        series_ticker = crypto.kalshi_market_base.lower()
+        
+        # Default slugs if not provided
+        if not series_slug:
+            slug_map = {
+                "BTC": "bitcoin-price-abovebelow",
+                "ETH": "ethereum-price-abovebelow",
+                "XRP": "xrp-price-abovebelow",
+                "SOL": "solana-price-abovebelow",
+            }
+            series_slug = slug_map.get(crypto.symbol, f"{crypto.name.lower()}-price-abovebelow")
+            
+        return f"https://kalshi.com/markets/{series_ticker}/{series_slug}/{real_ticker.lower()}"
     
     # =========================================================================
     # POLYMARKET SLUG GENERATION
@@ -195,19 +216,14 @@ class MarketURLGenerator:
         - Kalshi gets offset=1 (4pm close at 3:30pm)
         - Polymarket gets offset=0 (3pm open = same market, closes 4pm)
         """
-        # Kalshi uses the provided offset (close time based)
-        kalshi_target = self.get_target_hours(hours_offset)
-        kalshi_target_time = kalshi_target["start"]
-        close_time = kalshi_target["end"]
-        
-        # Polymarket uses offset-1 because it's named by OPEN time
-        # When hours_offset=1 (next hour close), Poly needs offset=0 (current hour open)
-        poly_offset = hours_offset - 1 if hours_offset > 0 else 0
-        poly_target = self.get_target_hours(poly_offset)
-        poly_target_time = poly_target["start"]
+        # Use the same offset for both platforms - they both use the START hour for naming.
+        target = self.get_target_hours(hours_offset)
+        target_time = target["start"]
+        close_time = target["end"]
         
         # 1. Discover Real Kalshi Ticker
-        event_ticker = self.generate_event_ticker(crypto, kalshi_target_time)
+        # Kalshi tickers are named by the CLOSE/EXPIRATION hour.
+        event_ticker = self.generate_event_ticker(crypto, close_time)
         markets = kalshi_client.get_markets_by_event(event_ticker)
         
         real_ticker = None
@@ -218,25 +234,31 @@ class MarketURLGenerator:
                 real_ticker = m["ticker"]
                 break
         
-        # Fallback to generated if API fails (as a safety measure)
+        # Fallback to generated if API fails
         if not real_ticker:
-            real_ticker = self.generate_kalshi_ticker(crypto, kalshi_target_time)
+            # For the dashboard, we REALLY want the event ticker so api.py can list all strikes
+            ticker_to_use = event_ticker
+        else:
+            # If we found markets, api.py prefers the event ticker to fetch the full strike ladder
+            ticker_to_use = event_ticker
 
         close_time_utc = close_time.astimezone(pytz.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         
         return {
             "crypto": crypto.symbol,
-            "target_hour": kalshi_target_time.strftime("%Y-%m-%d %H:00 %Z"),
-            "market_window": f"{poly_target_time.strftime('%I%p').lstrip('0')} - {close_time.strftime('%I%p').lstrip('0')} ET",
+            "target_hour": target_time.strftime("%Y-%m-%d %H:00 %Z"),
+            "market_window": f"{target_time.strftime('%I%p').lstrip('0')} - {close_time.strftime('%I%p').lstrip('0')} ET",
             "kalshi": {
-                "ticker": real_ticker,
-                "url": self.generate_kalshi_url(crypto, real_ticker),
+                "ticker": ticker_to_use,  # This must be the EVENT ticker for api.py to work
+                "market_ticker": real_ticker, # Specific strike market if found
+                "event_ticker": event_ticker,
+                "url": self.generate_kalshi_url(crypto, ticker_to_use),
                 "series": crypto.kalshi_series,
                 "close_time_utc": close_time_utc
             },
             "polymarket": {
-                "slug": self.generate_polymarket_slug(crypto, poly_target_time),
-                "url": self.generate_polymarket_url(crypto, poly_target_time)
+                "slug": self.generate_polymarket_slug(crypto, target_time),
+                "url": self.generate_polymarket_url(crypto, target_time)
             }
         }
 

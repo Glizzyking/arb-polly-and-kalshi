@@ -6,6 +6,10 @@ Handles fetching market data, orderbook, and prices from both platforms.
 
 import requests
 import json
+import os
+import hmac
+import hashlib
+import base64
 from typing import Dict, Any, Optional, List
 from datetime import datetime
 import time
@@ -16,6 +20,7 @@ from tracker.config import (
     POLYMARKET_CLOB_API, 
     CryptoConfig
 )
+from tracker.session_manager import session_manager
 
 
 class KalshiClient:
@@ -34,6 +39,18 @@ class KalshiClient:
         # Discovery cache to avoid constant market querying
         self._discovery_cache = {}
         self._cache_ttl = 300 # 5 minutes
+        
+        # Auth state
+        self.email = os.getenv("KALSHI_EMAIL")
+        self.password = os.getenv("KALSHI_PASSWORD")
+        self.token = None
+        
+        # Try to load existing session
+        saved_session = session_manager.load_session("kalshi")
+        if saved_session:
+            self.token = saved_session.get("token")
+            if self.token:
+                self.session.headers.update({"Authorization": f"Bearer {self.token}"})
 
     def _set_random_headers(self):
         import random
@@ -43,6 +60,36 @@ class KalshiClient:
             "Referer": "https://kalshi.com/",
             "Origin": "https://kalshi.com"
         })
+
+    def login(self) -> bool:
+        """
+        Authenticate with Kalshi using email and password.
+        """
+        if not self.email or not self.password:
+            print("❌ Kalshi credentials missing in .env")
+            return False
+            
+        url = f"{self.base_url}/login"
+        payload = {
+            "email": self.email,
+            "password": self.password
+        }
+        
+        try:
+            response = self.session.post(url, json=payload, timeout=10)
+            if response.status_code == 200:
+                data = response.json()
+                self.token = data.get("token")
+                if self.token:
+                    self.session.headers.update({"Authorization": f"Bearer {self.token}"})
+                    session_manager.save_session("kalshi", {"token": self.token})
+                    print("✅ Kalshi login successful")
+                    return True
+            print(f"❌ Kalshi login failed: {response.status_code}")
+            return False
+        except Exception as e:
+            print(f"❌ Kalshi login error: {e}")
+            return False
 
     def _request_with_retry(self, method, url, **kwargs):
         """Request wrapper with exponential backoff for 429s"""
@@ -57,6 +104,11 @@ class KalshiClient:
                 
                 response = self.session.request(method, url, **kwargs)
                 
+                if response.status_code == 401:
+                    print("🔑 Kalshi token expired. Attempting re-login...")
+                    if self.login():
+                        return self.session.request(method, url, **kwargs)
+
                 if response.status_code == 429:
                     delay = (base_delay * (2 ** i)) + (random.random() * 0.5)
                     print(f"⚠️ Kalshi 429 Rate Limit. Retrying in {delay:.2f}s... (Attempt {i+1}/{max_retries})")
@@ -301,6 +353,36 @@ class PolymarketClient:
             "Accept": "application/json",
             "User-Agent": "CryptoArbTracker/1.0"
         })
+        
+        # Authenticated CLOB access
+        self.api_key = os.getenv("POLY_API_KEY")
+        self.api_secret = os.getenv("POLY_API_SECRET")
+        self.api_passphrase = os.getenv("POLY_API_PASSPHRASE")
+
+    def _get_auth_headers(self, method: str, path: str, body: str = "") -> Dict[str, str]:
+        """
+        Generate authentication headers for Polymarket CLOB.
+        """
+        if not self.api_key or not self.api_secret or not self.api_passphrase:
+            return {}
+            
+        timestamp = str(int(time.time()))
+        message = timestamp + method.upper() + path + body
+        
+        signature = base64.b64encode(
+            hmac.new(
+                base64.b64decode(self.api_secret),
+                message.encode("utf-8"),
+                hashlib.sha256
+            ).digest()
+        ).decode("utf-8")
+        
+        return {
+            "POLY-API-KEY": self.api_key,
+            "POLY-API-SIGN": signature,
+            "POLY-API-TIMESTAMP": timestamp,
+            "POLY-API-PASSPHRASE": self.api_passphrase
+        }
     
     def get_event_by_slug(self, slug: str) -> Optional[Dict[str, Any]]:
         """
@@ -471,7 +553,8 @@ class PolymarketClient:
         params = {"token_id": token_id}
         
         try:
-            response = self.session.get(url, params=params, timeout=5)
+            headers = self._get_auth_headers("GET", f"/book?token_id={token_id}")
+            response = self.session.get(url, params=params, headers=headers, timeout=5)
             if response.status_code == 200:
                 data = response.json()
                 bids = data.get("bids", [])

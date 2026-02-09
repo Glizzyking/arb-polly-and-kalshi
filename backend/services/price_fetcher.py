@@ -49,6 +49,7 @@ class PriceFetcher:
         
         # Cache to avoid repeated fetches within the same hour
         self._cache: Dict[str, PriceResult] = {}
+        self._stale_cache: Dict[str, tuple] = {} # Persistent fallback
         self._last_hour = -1
         
         # Asset to Binance International symbol mapping (USDT pairs match Polymarket resolution)
@@ -94,11 +95,27 @@ class PriceFetcher:
             if price > 0:
                 source = "binance_intl"
             else:
-                # 3. Try CryptoCompare (Mirror of Binance, works in restricted regions)
-                price = self._fetch_cryptocompare(asset)
+                # 3. Try Kraken (Excellent high-reliability fallback)
+                price = self._fetch_kraken(asset)
                 if price > 0:
-                    source = "cryptocompare_binance"
-        
+                    source = "kraken"
+                else:
+                    # 4. Try CryptoCompare (Mirror of Binance)
+                    price = self._fetch_cryptocompare(asset)
+                    if price > 0:
+                        source = "cryptocompare_binance"
+                    else:
+                        # 5. Try CoinGecko (Global fallback)
+                        price = self._fetch_coingecko(asset)
+                        if price > 0:
+                            source = "coingecko"
+
+        # ULTIMATE FALLBACK: If all fail, use the last successfully cached price even if stale
+        if price <= 0 and asset in self._stale_cache:
+            price, source, _ = self._stale_cache[asset]
+            source = f"{source}_stale"
+            logger.warning(f"[{asset}] ALL APIs FAILED. Using stale cache from {source}")
+
         if price <= 0:
             logger.error(f"[{asset}] FAILED to fetch Price to Beat from ALL sources")
         
@@ -109,10 +126,40 @@ class PriceFetcher:
             timestamp=datetime.datetime.now()
         )
         
-        logger.info(f"[{asset}] Price to Beat from {source}: ${price:,.2f}")
+        if price > 0:
+            logger.info(f"[{asset}] Price to Beat from {source}: ${price:,.2f}")
+            self._stale_cache[asset] = (price, source, datetime.datetime.now())
         
         self._cache[asset] = result
         return result
+
+    def _fetch_kraken(self, asset: str) -> float:
+        """Fetch price from Kraken Public API"""
+        # Kraken uses XBT for BTC
+        kraken_symbol = "XBTUSD" if asset == "BTC" else f"{asset}USD"
+        try:
+            url = f"https://api.kraken.com/0/public/Ticker?pair={kraken_symbol}"
+            response = self.session.get(url, timeout=5)
+            if response.status_code == 200:
+                data = response.json()
+                if "result" in data:
+                    pair_data = list(data["result"].values())[0]
+                    return float(pair_data["c"][0]) # Last closed trade price
+        except Exception: pass
+        return 0.0
+
+    def _fetch_coingecko(self, asset: str) -> float:
+        """Fetch price from CoinGecko Public API"""
+        cg_ids = {"BTC": "bitcoin", "ETH": "ethereum", "XRP": "ripple", "SOL": "solana"}
+        cg_id = cg_ids.get(asset)
+        if not cg_id: return 0.0
+        try:
+            url = f"https://api.coingecko.com/api/v3/simple/price?ids={cg_id}&vs_currencies=usd"
+            response = self.session.get(url, timeout=5)
+            if response.status_code == 200:
+                return float(response.json()[cg_id]["usd"])
+        except Exception: pass
+        return 0.0
     
     def _fetch_polymarket_data_api(self, asset: str, timestamp: int) -> float:
         """Fetch price directly from Polymarket's internal data API"""

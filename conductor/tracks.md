@@ -5,7 +5,12 @@
 ---
 
 ## Active Tracks
-- No active tracks.
+
+### [~] Track: +EV Dashboard
+*Link: [./conductor/tracks/positive_ev_dashboard_20260116/](./conductor/tracks/positive_ev_dashboard_20260116/)*
+
+### [ ] Track: Spreads Panel
+*Link: [./conductor/tracks/spreads_panel_20260116/](./conductor/tracks/spreads_panel_20260116/)*
 
 ---
 

@@ -19,6 +19,10 @@ class CryptoConfig:
     # Polymarket configuration
     polymarket_slug_prefix: str  # e.g., "bitcoin-up-or-down"
     
+    # Arbitrage Settings
+    min_gap: float              # Minimum gap to flag
+    max_gap: float              # Maximum gap to flag
+    
     # Resolution source (optional, for verification)
     binance_symbol: Optional[str] = "BTCUSD"
 
@@ -33,6 +37,8 @@ CRYPTO_CONFIGS: Dict[str, CryptoConfig] = {
         kalshi_series="KXBTCD",
         kalshi_market_base="kxbtcd",
         polymarket_slug_prefix="bitcoin-up-or-down",
+        min_gap=0.0,
+        max_gap=500.0,
         binance_symbol="BTCUSD"
     ),
     "ETH": CryptoConfig(
@@ -41,6 +47,8 @@ CRYPTO_CONFIGS: Dict[str, CryptoConfig] = {
         kalshi_series="KXETHD",
         kalshi_market_base="kxethd",
         polymarket_slug_prefix="ethereum-up-or-down",
+        min_gap=0.0,
+        max_gap=50.0,
         binance_symbol="ETHUSD"
     ),
     "XRP": CryptoConfig(
@@ -49,6 +57,8 @@ CRYPTO_CONFIGS: Dict[str, CryptoConfig] = {
         kalshi_series="KXXRPD",
         kalshi_market_base="kxxrpd",
         polymarket_slug_prefix="xrp-up-or-down",
+        min_gap=0.0,
+        max_gap=0.1,
         binance_symbol="XRPUSD"
     ),
     "SOL": CryptoConfig(
@@ -57,14 +67,24 @@ CRYPTO_CONFIGS: Dict[str, CryptoConfig] = {
         kalshi_series="KXSOLD",
         kalshi_market_base="kxsold",
         polymarket_slug_prefix="solana-up-or-down",
+        min_gap=0.0,
+        max_gap=10.0,
         binance_symbol="SOLUSD"
     ),
+}
+
+# Real-time state (loaded from persistent storage in production)
+GLOBAL_SETTINGS = {
+    "total_bankroll": 1000.0,
+    "last_updated": ""
 }
 
 # ============================================================================
 # API ENDPOINTS
 # ============================================================================
 KALSHI_API_BASE = "https://api.elections.kalshi.com/trade-api/v2"
+
+
 POLYMARKET_GAMMA_API = "https://gamma-api.polymarket.com"
 POLYMARKET_CLOB_API = "https://clob.polymarket.com"
 

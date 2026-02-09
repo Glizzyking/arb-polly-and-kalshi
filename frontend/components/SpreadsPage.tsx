@@ -112,19 +112,16 @@ export function SpreadsPage({ onTrack }: SpreadsPageProps) {
                 </div>
             </div>
 
-            {/* Helper function to round to next hour */}
+            {/* Helper function to round current time to next hour */}
             {(() => {
-                const formatExpiration = (expiry: string) => {
-                    const date = new Date(expiry);
-                    const rounded = new Date(date);
-                    if (rounded.getMinutes() > 0) {
-                        rounded.setHours(rounded.getHours() + 1);
-                    }
-                    rounded.setMinutes(0);
-                    return rounded.toLocaleTimeString([], { hour: 'numeric', hour12: true });
+                const getNextHour = () => {
+                    const now = new Date();
+                    const next = new Date(now.getTime() + 60 * 60 * 1000);
+                    next.setMinutes(0, 0, 0);
+                    return next.toLocaleTimeString([], { hour: 'numeric', hour12: true });
                 };
-                // Attach to context or just use locally
-                (window as any)._formatExpiration = formatExpiration;
+                // Store it globally for easy access in row render and callback
+                (window as any)._assumedExpiry = getNextHour();
                 return null;
             })()}
 
@@ -209,7 +206,7 @@ export function SpreadsPage({ onTrack }: SpreadsPageProps) {
                                                             </div>
                                                         </div>
                                                         <span className="text-[10px] text-white/30 truncate max-w-[200px] font-mono">
-                                                            Exp: {((window as any)._formatExpiration ? (window as any)._formatExpiration(spread.expiry) : new Date(spread.expiry).toLocaleTimeString())}
+                                                            Expiration: {(window as any)._assumedExpiry || "Pending"}
                                                         </span>
                                                     </div>
                                                 </TableCell>
@@ -269,7 +266,7 @@ export function SpreadsPage({ onTrack }: SpreadsPageProps) {
                                                                     priceDirection: "Up", // Default for spreads
                                                                     polyPrice: spread.poly_price / 100,
                                                                     kalshiPrice: spread.kalshi_price / 100,
-                                                                    expirationHour: (window as any)._formatExpiration ? (window as any)._formatExpiration(spread.expiry) : new Date(spread.expiry).toLocaleTimeString()
+                                                                    expirationHour: (window as any)._assumedExpiry || "Pending"
                                                                 })}
                                                                 className="px-3 h-8 rounded-lg bg-white/5 border border-white/10 hover:bg-white/10 text-white/60 hover:text-white text-[10px] font-bold transition-all flex items-center gap-1.5"
                                                                 title="Track this arbitrage"

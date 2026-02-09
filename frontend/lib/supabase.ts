@@ -1,10 +1,14 @@
-import { createClient } from '@supabase/supabase-js'
+import { createClient, SupabaseClient } from '@supabase/supabase-js'
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || ''
 const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || ''
 
-if (!supabaseUrl || !supabaseAnonKey) {
-    console.warn('Supabase credentials missing. Check your .env.local file.')
-}
+// Make Supabase optional - app will work without it (just no persistence)
+export const supabase: SupabaseClient | null =
+    supabaseUrl && supabaseAnonKey
+        ? createClient(supabaseUrl, supabaseAnonKey)
+        : null
 
-export const supabase = createClient(supabaseUrl, supabaseAnonKey)
+if (!supabase) {
+    console.warn('Supabase disabled - credentials missing from .env.local')
+}

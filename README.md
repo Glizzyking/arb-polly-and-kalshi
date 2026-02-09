@@ -5,6 +5,12 @@
 ![Next.js](https://img.shields.io/badge/next.js-14+-black.svg)
 ![Status](https://img.shields.io/badge/status-active-green.svg)
 
+## ⚡ Quick Start
+Start both backend and frontend with one command:
+```bash
+./start.sh
+```
+
 **Real-time arbitrage detection for the Bitcoin 1-Hour Price market between Polymarket and Kalshi.**
 
 ## 🚀 Overview
@@ -64,21 +70,39 @@ npm install
 
 ## 🚀 Usage
 
-To run the full application, you need to start both the backend and frontend servers.
+To run the full application, you can use the provided startup script which handles both servers and environment checks:
+
+```bash
+./start.sh
+```
+
+Alternatively, you can start them manually as described below.
+
+> **IMPORTANT**: Backend runs on port **8000**, frontend on port **3000**.
 
 ### 1. Start Backend API
 In the `backend` directory:
 ```bash
-python3 api.py
+cd backend
+source venv/bin/activate
+uvicorn api:app --host 0.0.0.0 --port 8000
 ```
 The API will start at `http://localhost:8000`.
 
 ### 2. Start Frontend Dashboard
 In the `frontend` directory:
 ```bash
+cd frontend
 npm run dev
 ```
 The dashboard will be available at `http://localhost:3000`.
+
+### Quick Reference
+| Service  | Port | Command |
+|----------|------|---------|
+| Backend  | 8000 | `uvicorn api:app --host 0.0.0.0 --port 8000` |
+| Frontend | 3000 | `npm run dev` |
+
 
 ## 📊 How It Works
 

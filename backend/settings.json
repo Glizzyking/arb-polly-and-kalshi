@@ -1,0 +1,17 @@
+{
+    "bankroll": 400.0,
+    "assets": {
+        "BTC": {
+            "max_gap": 200.0
+        },
+        "ETH": {
+            "max_gap": 15.0
+        },
+        "XRP": {
+            "max_gap": 0.05
+        },
+        "SOL": {
+            "max_gap": 1.0
+        }
+    }
+}

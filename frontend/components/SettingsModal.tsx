@@ -19,6 +19,7 @@ export function SettingsModal({ isOpen, onClose, onOpenAuthModal }: SettingsModa
 
     useEffect(() => {
         const fetchUser = async () => {
+            if (!supabase) return
             const { data: { user } } = await supabase.auth.getUser()
             setUser(user)
         }
@@ -38,6 +39,7 @@ export function SettingsModal({ isOpen, onClose, onOpenAuthModal }: SettingsModa
     }
 
     const handleSignOut = async () => {
+        if (!supabase) return
         setLoading(true)
         await supabase.auth.signOut()
         setUser(null)

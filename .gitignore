@@ -30,3 +30,6 @@ backend/arbitrage_out.json
 
 # OS files
 .DS_Store
+
+# Local Netlify folder
+.netlify

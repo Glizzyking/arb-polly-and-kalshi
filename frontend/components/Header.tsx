@@ -1,6 +1,6 @@
 "use client"
 
-import { Settings, Home, Zap, Calculator, Calendar } from "lucide-react"
+import { Settings, Home, Zap, Calculator, Calendar, TrendingUp } from "lucide-react"
 import { cn } from "@/lib/utils"
 
 interface HeaderProps {
@@ -13,6 +13,7 @@ export function Header({ activeTab, onTabChange, onSettingsClick }: HeaderProps)
     const tabs = [
         { id: "home", label: "Home Page", icon: Home },
         { id: "positive-ev", label: "Positive EV", icon: Zap },
+        { id: "spreads", label: "Spreads", icon: TrendingUp },
         { id: "calculators", label: "Calculators", icon: Calculator },
         { id: "tracker", label: "Tracker", icon: Calendar },
     ]
@@ -37,14 +38,14 @@ export function Header({ activeTab, onTabChange, onSettingsClick }: HeaderProps)
                             key={tab.id}
                             onClick={() => onTabChange(tab.id)}
                             className={cn(
-                                "flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium transition-all duration-200",
+                                "flex items-center gap-2 px-3 py-2 md:px-4 rounded-lg text-sm font-medium transition-all duration-200",
                                 activeTab === tab.id
                                     ? "bg-white/10 text-white shadow-[0_0_15px_rgba(255,255,255,0.05)]"
                                     : "text-white/40 hover:text-white/70 hover:bg-white/5"
                             )}
                         >
                             <tab.icon className={cn("h-4 w-4", activeTab === tab.id ? "text-blue-400" : "text-white/20")} />
-                            {tab.label}
+                            <span className="hidden md:inline">{tab.label}</span>
                         </button>
                     ))}
                 </nav>

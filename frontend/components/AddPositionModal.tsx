@@ -1,18 +1,39 @@
 "use client"
 
-import { useState } from "react"
+import { useState, useEffect } from "react"
 import { supabase } from "@/lib/supabase"
 import { X, Loader2, Zap, TrendingUp, Clock, Calendar as CalendarIcon } from "lucide-react"
 import { format } from "date-fns"
+import { cn } from "@/lib/utils"
 
 interface AddPositionModalProps {
     isOpen: boolean
     onClose: () => void
     onSuccess: () => void
     selectedDate: Date
+    editPosition?: {
+        id: string
+        calendar_date: string
+        expiration_hour: string
+        asset: string
+        status: string
+        position_legs: Array<{
+            id: string
+            network: string
+            entry_price: number
+            contracts: number
+        }>
+    } | null
+    prefillData?: {
+        asset: string
+        priceDirection: "Up" | "Down"
+        polyPrice?: number
+        kalshiPrice?: number
+        expirationHour?: string
+    }
 }
 
-export function AddPositionModal({ isOpen, onClose, onSuccess, selectedDate }: AddPositionModalProps) {
+export function AddPositionModal({ isOpen, onClose, onSuccess, selectedDate, editPosition, prefillData }: AddPositionModalProps) {
     const getNextFullHour = () => {
         const now = new Date()
         const nextHour = new Date(now.getTime() + 60 * 60 * 1000)
@@ -24,12 +45,79 @@ export function AddPositionModal({ isOpen, onClose, onSuccess, selectedDate }: A
     const [error, setError] = useState<string | null>(null)
     const [expirationHour, setExpirationHour] = useState(getNextFullHour())
     const [asset, setAsset] = useState("BTC")
+    const [priceDirection, setPriceDirection] = useState<"Up" | "Down">("Up")
+    const [fetchingPrice, setFetchingPrice] = useState(false)
 
     const [polyPrice, setPolyPrice] = useState("")
     const [polyContracts, setPolyContracts] = useState("")
 
     const [kalshiPrice, setKalshiPrice] = useState("")
     const [kalshiContracts, setKalshiContracts] = useState("")
+
+    // Fetch current market price when asset or direction changes
+    useEffect(() => {
+        const fetchMarketPrice = async () => {
+            setFetchingPrice(true)
+            try {
+                const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000'
+                const response = await fetch(`${apiUrl}/arbitrage?asset=${asset}`)
+                const data = await response.json()
+
+                if (data.polymarket && data.polymarket.prices) {
+                    const price = data.polymarket.prices[priceDirection]
+                    if (price) {
+                        setPolyPrice(price.toFixed(4))
+                    }
+                }
+            } catch (err) {
+                console.error("Failed to fetch market price:", err)
+            } finally {
+                setFetchingPrice(false)
+            }
+        }
+
+        // Only auto-fetch if creating new (not editing) AND no prefill data provided
+        if (isOpen && asset && !editPosition && !prefillData) {
+            fetchMarketPrice()
+        }
+    }, [asset, priceDirection, isOpen, editPosition, prefillData])
+
+    // Pre-fill form when editing or when prefillData is provided
+    useEffect(() => {
+        if (editPosition) {
+            setAsset(editPosition.asset)
+            setExpirationHour(editPosition.expiration_hour)
+
+            const polyLeg = editPosition.position_legs.find(l => l.network === 'Polymarket')
+            const kalshiLeg = editPosition.position_legs.find(l => l.network === 'Kalshi')
+
+            if (polyLeg) {
+                setPolyPrice(polyLeg.entry_price.toString())
+                setPolyContracts(polyLeg.contracts.toString())
+            }
+            if (kalshiLeg) {
+                setKalshiPrice(kalshiLeg.entry_price.toString())
+                setKalshiContracts(kalshiLeg.contracts.toString())
+            }
+        } else if (prefillData) {
+            setAsset(prefillData.asset)
+            setPriceDirection(prefillData.priceDirection)
+            if (prefillData.polyPrice) setPolyPrice(prefillData.polyPrice.toString())
+            if (prefillData.kalshiPrice) setKalshiPrice(prefillData.kalshiPrice.toString())
+            if (prefillData.expirationHour) setExpirationHour(prefillData.expirationHour)
+
+            // Default contracts
+            setPolyContracts("100")
+            setKalshiContracts("100")
+        } else {
+            // Reset form when creating new
+            setPolyPrice("")
+            setPolyContracts("")
+            setKalshiPrice("")
+            setKalshiContracts("")
+        }
+    }, [editPosition, prefillData, isOpen])
+
 
     if (!isOpen) return null
 
@@ -39,49 +127,88 @@ export function AddPositionModal({ isOpen, onClose, onSuccess, selectedDate }: A
         setError(null)
 
         try {
+            if (!supabase) throw new Error("Supabase is not configured")
             const { data: { user } } = await supabase.auth.getUser()
             if (!user) throw new Error("Not authenticated")
 
-            // 1. Create Position
-            const { data: position, error: posError } = await supabase
-                .from('positions')
-                .insert({
-                    user_id: user.id,
-                    calendar_date: format(selectedDate, 'yyyy-MM-dd'),
-                    expiration_hour: expirationHour,
-                    asset: asset,
-                    status: 'pending'
-                })
-                .select()
-                .single()
+            if (editPosition) {
+                // Update existing position
+                const { error: posError } = await supabase
+                    .from('positions')
+                    .update({
+                        expiration_hour: expirationHour,
+                        asset: asset
+                    })
+                    .eq('id', editPosition.id)
 
-            if (posError) throw posError
+                if (posError) throw posError
 
-            // 2. Create Legs
-            const legs = [
-                {
-                    position_id: position.id,
-                    network: 'Polymarket',
-                    entry_price: parseFloat(polyPrice),
-                    contracts: parseFloat(polyContracts)
-                },
-                {
-                    position_id: position.id,
-                    network: 'Kalshi',
-                    entry_price: parseFloat(kalshiPrice),
-                    contracts: parseFloat(kalshiContracts)
+                // Update legs
+                const polyLeg = editPosition.position_legs.find(l => l.network === 'Polymarket')
+                const kalshiLeg = editPosition.position_legs.find(l => l.network === 'Kalshi')
+
+                if (polyLeg) {
+                    await supabase
+                        .from('position_legs')
+                        .update({
+                            entry_price: parseFloat(polyPrice),
+                            contracts: parseFloat(polyContracts)
+                        })
+                        .eq('id', polyLeg.id)
                 }
-            ]
 
-            const { error: legsError } = await supabase
-                .from('position_legs')
-                .insert(legs)
+                if (kalshiLeg) {
+                    await supabase
+                        .from('position_legs')
+                        .update({
+                            entry_price: parseFloat(kalshiPrice),
+                            contracts: parseFloat(kalshiContracts)
+                        })
+                        .eq('id', kalshiLeg.id)
+                }
+            } else {
+                // Create new position
+                const { data: position, error: posError } = await supabase
+                    .from('positions')
+                    .insert({
+                        user_id: user.id,
+                        calendar_date: format(selectedDate, 'yyyy-MM-dd'),
+                        expiration_hour: expirationHour,
+                        asset: asset,
+                        status: 'pending'
+                    })
+                    .select()
+                    .single()
 
-            if (legsError) throw legsError
+                if (posError) throw posError
+
+                // Create Legs
+                const legs = [
+                    {
+                        position_id: position.id,
+                        network: 'Polymarket',
+                        entry_price: parseFloat(polyPrice),
+                        contracts: parseFloat(polyContracts)
+                    },
+                    {
+                        position_id: position.id,
+                        network: 'Kalshi',
+                        entry_price: parseFloat(kalshiPrice),
+                        contracts: parseFloat(kalshiContracts)
+                    }
+                ]
+
+                const { error: legsError } = await supabase
+                    .from('position_legs')
+                    .insert(legs)
+
+                if (legsError) throw legsError
+            }
 
             onSuccess()
             onClose()
         } catch (err: any) {
+            console.error("Tracking error:", err)
             setError(err.message)
         } finally {
             setLoading(false)
@@ -99,8 +226,12 @@ export function AddPositionModal({ isOpen, onClose, onSuccess, selectedDate }: A
                             <Plus className="h-6 w-6 text-white" />
                         </div>
                         <div>
-                            <h2 className="text-xl font-bold text-white tracking-tight">Add Arbitrage Position</h2>
-                            <p className="text-xs text-white/40 uppercase tracking-widest font-medium">Log your cross-market entry</p>
+                            <h2 className="text-xl font-bold text-white tracking-tight">
+                                {editPosition ? 'Edit Position' : 'Add Arbitrage Position'}
+                            </h2>
+                            <p className="text-xs text-white/40 uppercase tracking-widest font-medium">
+                                {editPosition ? 'Modify your cross-market entry' : 'Log your cross-market entry'}
+                            </p>
                         </div>
                     </div>
                     <button onClick={onClose} className="p-2 hover:bg-white/5 rounded-full transition-colors">
@@ -132,11 +263,34 @@ export function AddPositionModal({ isOpen, onClose, onSuccess, selectedDate }: A
                                     type="time"
                                     value={expirationHour}
                                     onChange={(e) => setExpirationHour(e.target.value)}
-                                    className="w-full bg-white/5 border border-white/5 rounded-2xl p-3 pl-10 text-sm text-white focus:outline-none focus:border-blue-500/50 transition-all font-bold"
+                                    className={cn(
+                                        "w-full bg-white/5 border border-white/5 rounded-2xl p-3 pl-10 text-sm text-white focus:outline-none focus:border-blue-500/50 transition-all font-bold",
+                                        prefillData?.expirationHour && "border-blue-500/30 text-blue-400"
+                                    )}
                                     required
                                 />
+                                {prefillData?.expirationHour && (
+                                    <div className="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] font-black text-blue-500 uppercase tracking-widest pointer-events-none">
+                                        Assumed
+                                    </div>
+                                )}
                             </div>
                         </div>
+                    </div>
+
+                    {/* Asset Selection */}
+                    <div className="space-y-2">
+                        <label className="text-xs font-bold text-white/20 uppercase tracking-widest ml-1">Trading Asset</label>
+                        <select
+                            value={asset}
+                            onChange={(e) => setAsset(e.target.value)}
+                            className="w-full bg-white/5 border border-white/5 rounded-2xl p-4 text-sm text-white focus:outline-none focus:border-blue-500/50 transition-all font-bold appearance-none cursor-pointer"
+                        >
+                            <option value="BTC" className="bg-zinc-950 text-white">Bitcoin (BTC)</option>
+                            <option value="ETH" className="bg-zinc-950 text-white">Ethereum (ETH)</option>
+                            <option value="XRP" className="bg-zinc-950 text-white">XRP</option>
+                            <option value="SOL" className="bg-zinc-950 text-white">Solana (SOL)</option>
+                        </select>
                     </div>
 
                     <div className="grid grid-cols-2 gap-8">
@@ -148,7 +302,18 @@ export function AddPositionModal({ isOpen, onClose, onSuccess, selectedDate }: A
                             </div>
                             <div className="space-y-4">
                                 <div className="space-y-1.5">
-                                    <label className="text-[10px] font-bold text-white/20 uppercase tracking-widest ml-1">Entry Price</label>
+                                    <div className="flex items-center justify-between">
+                                        <label className="text-[10px] font-bold text-white/20 uppercase tracking-widest ml-1">Entry Price</label>
+                                        {fetchingPrice && (
+                                            <span className="text-[9px] text-blue-400 flex items-center gap-1">
+                                                <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                                                Fetching...
+                                            </span>
+                                        )}
+                                        {!fetchingPrice && polyPrice && (
+                                            <span className="text-[9px] text-green-400 font-bold">✓ Auto-filled</span>
+                                        )}
+                                    </div>
                                     <input
                                         type="number"
                                         step="0.0001"
@@ -205,20 +370,6 @@ export function AddPositionModal({ isOpen, onClose, onSuccess, selectedDate }: A
                                 </div>
                             </div>
                         </div>
-                    </div>
-                    {/* Asset Selection */}
-                    <div className="space-y-2">
-                        <label className="text-xs font-bold text-white/20 uppercase tracking-widest ml-1">Trading Asset</label>
-                        <select
-                            value={asset}
-                            onChange={(e) => setAsset(e.target.value)}
-                            className="w-full bg-white/5 border border-white/5 rounded-2xl p-4 text-sm text-white focus:outline-none focus:border-blue-500/50 transition-all font-bold appearance-none cursor-pointer"
-                        >
-                            <option value="BTC" className="bg-zinc-950 text-white">Bitcoin (BTC)</option>
-                            <option value="ETH" className="bg-zinc-950 text-white">Ethereum (ETH)</option>
-                            <option value="XRP" className="bg-zinc-950 text-white">XRP</option>
-                            <option value="SOL" className="bg-zinc-950 text-white">Solana (SOL)</option>
-                        </select>
                     </div>
 
                     <button
